@@ -7,151 +7,54 @@ import { randomBytes, randomUUID } from 'crypto';
 import { hostname } from 'os';
 import isDev from 'electron-is-dev';
 import dotenv from 'dotenv';
-import pg from 'pg';
 
 // Define __dirname and __filename before any usage
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
-// Initialize dotenv at startup with multiple fallback paths
 function initializeEnvironment() {
-  console.log('\n=== ENVIRONMENT DEBUG (STARTUP) ===');
-  console.log('cwd:', process.cwd());
-  console.log('__dirname:', __dirname);
-  console.log('process.execPath:', process.execPath);
-  console.log('app.getAppPath():', app.getAppPath?.());
-  console.log('process.env.TIMESHEET_DB_URL (before dotenv):', process.env.TIMESHEET_DB_URL ? '(SET)' : '(UNDEFINED)');
-  console.log('ENV FILE EXISTS checks:');
-
   const resourcesPath = (process as any).resourcesPath;
   const dotenvCandidates = [
-    // Packaged app: resources root (PRIMARY for packaged)
     resourcesPath ? path.join(resourcesPath, '.env') : null,
     resourcesPath ? path.join(resourcesPath, '.env.local') : null,
-    // Project root (dev mode)
     path.join(process.cwd(), '.env.local'),
     path.join(process.cwd(), '.env'),
-    // __dirname locations (dev)
     path.join(__dirname, '.env.local'),
     path.join(__dirname, '.env'),
     path.join(__dirname, '..', '.env.local'),
     path.join(__dirname, '..', '.env'),
     path.join(__dirname, '..', '..', '.env.local'),
     path.join(__dirname, '..', '..', '.env'),
-    // Packaged app: next to executable (fallback)
     path.join(path.dirname(process.execPath), '.env.local'),
     path.join(path.dirname(process.execPath), '.env'),
     path.join(path.dirname(process.execPath), '..', '.env.local'),
     path.join(path.dirname(process.execPath), '..', '.env'),
   ].filter(p => p !== null);
 
-  console.log('[TimesheetDB] Initializing environment variables...');
   for (const dotenvPath of dotenvCandidates) {
-    const exists = fs.existsSync(dotenvPath);
-    console.log(`  ${exists ? '✓' : '✗'} ${dotenvPath}`);
+    if (!dotenvPath || !fs.existsSync(dotenvPath)) continue;
     try {
-      if (exists) {
-        const result = dotenv.config({ path: dotenvPath });
-        console.log(`[TimesheetDB] ✓ Loaded .env from: ${dotenvPath}`);
-        console.log('[TimesheetDB] Environment file loaded.');
-        if (result.error) console.warn('[TimesheetDB] Warning:', result.error);
-
-        // Log immediately after loading
-        console.log('\n=== AFTER dotenv.config() ===');
-        console.log('process.env.TIMESHEET_DB_URL:', process.env.TIMESHEET_DB_URL ? '(SET, length: ' + process.env.TIMESHEET_DB_URL.length + ')' : '(UNDEFINED)');
-        console.log('Loaded environment keys containing TIMESHEET or DATABASE:');
-        const relevantKeys = Object.keys(process.env).filter(k => k.includes('TIMESHEET') || k.includes('DATABASE'));
-        relevantKeys.forEach(k => {
-          console.log(`  ${k}: ${process.env[k] ? '(SET)' : '(UNDEFINED)'}`);
-        });
-        if (relevantKeys.length === 0) {
-          console.log('  (No TIMESHEET or DATABASE keys found)');
-        }
-        console.log('===\n');
-
-        return true;
+      const parsed = dotenv.parse(fs.readFileSync(dotenvPath));
+      for (const [key, value] of Object.entries(parsed)) {
+        if (/(?:DATABASE|SERVICE_ROLE_KEY|SERVICE_KEY|(?:^|_)PASS(?:WORD)?$)/i.test(key)
+            || /(?:^|_)DB(?:_|$)/i.test(key)
+            || /^(?:PG|POSTGRES)/i.test(key)) continue;
+        if (process.env[key] === undefined) process.env[key] = value;
       }
-    } catch (err) {
-      console.warn('[TimesheetDB] Error at', dotenvPath, ':', (err as any).message);
-    }
-  }
-
-  // If .env not found in standard locations, try loading from app.getPath('userData')
-  try {
-    const userDataEnvPath = path.join(app.getPath('userData'), '.env');
-    console.log('[TimesheetDB] Attempting fallback load from userData:', userDataEnvPath);
-    if (fs.existsSync(userDataEnvPath)) {
-      const result = dotenv.config({ path: userDataEnvPath });
-      console.log(`[TimesheetDB] ✓ Loaded .env from userData:`, userDataEnvPath);
-      console.log('[TimesheetDB] Environment file loaded.');
-      console.log('process.env.TIMESHEET_DB_URL:', process.env.TIMESHEET_DB_URL ? '(SET, length: ' + process.env.TIMESHEET_DB_URL.length + ')' : '(UNDEFINED)');
-      console.log('===\n');
       return true;
+    } catch (error) {
+      console.warn('[Environment] Could not load application configuration:', (error as Error).message);
     }
-  } catch (err) {
-    console.warn('[TimesheetDB] Error loading from userData:', (err as any).message);
   }
 
-  console.warn('[TimesheetDB] ⚠ No .env file found in any location');
-  console.log('===\n');
   return false;
 }
 
-// Call before any database operations
 const envInitialized = initializeEnvironment();
-console.log('[TimesheetDB] Environment initialization result:', envInitialized);
-console.log('[TimesheetDB] TIMESHEET_DB_URL configured:', !!process.env.TIMESHEET_DB_URL);
-
-// Fallback: If environment not initialized, try to copy .env from app root to userData
-if (!envInitialized || !process.env.TIMESHEET_DB_URL) {
-  console.log('[TimesheetDB] CRITICAL: Environment not initialized properly, attempting recovery...');
-  try {
-    // Find .env in app resources
-    const appRoot = path.dirname(process.execPath);
-    const possibleEnvPaths = [
-      path.join(appRoot, '.env'),
-      path.join(appRoot, '..', '.env'),
-      path.join((process as any).resourcesPath || '', '.env'),
-      path.join((process as any).resourcesPath || '', 'app', '.env'),
-    ];
-
-    let sourceEnvPath: string | null = null;
-    for (const p of possibleEnvPaths) {
-      if (fs.existsSync(p)) {
-        console.log('[TimesheetDB] Found .env source at:', p);
-        sourceEnvPath = p;
-        break;
-      }
-    }
-
-    if (sourceEnvPath) {
-      const userDataPath = app.getPath('userData');
-      const destEnvPath = path.join(userDataPath, '.env');
-      console.log('[TimesheetDB] Copying .env from', sourceEnvPath, 'to', destEnvPath);
-      fs.copyFileSync(sourceEnvPath, destEnvPath);
-
-      // Now try loading from userData
-      const result = dotenv.config({ path: destEnvPath });
-      console.log('[TimesheetDB] Recovery: Loaded .env from', destEnvPath);
-      console.log('[TimesheetDB] TIMESHEET_DB_URL after recovery:', process.env.TIMESHEET_DB_URL ? '(SET)' : '(UNDEFINED)');
-    } else {
-      console.error('[TimesheetDB] CRITICAL: Could not find .env file anywhere!');
-    }
-  } catch (err) {
-    console.error('[TimesheetDB] Recovery failed:', (err as any).message);
-  }
-}
-
-function getTimesheetDbUrl(): string | undefined {
-  const url = process.env.TIMESHEET_DB_URL;
-  if (!url) {
-    console.warn('[TimesheetDB] TIMESHEET_DB_URL is not set');
-  }
-  return url || undefined;
-}
+if (!envInitialized) console.warn('[Environment] No application configuration file was found.');
 
 import { setupAutoReconnect } from './autoReconnect.js';
-import { getActiveSupabaseUrl, selectSupabaseEndpoint } from './supabaseConnection.js';
+import { EXTERNAL_SUPABASE_URL, getActiveSupabaseUrl, selectSupabaseEndpoint } from './supabaseConnection.js';
 import { setupOfflineCache } from './offlineCache.js';
 import {
   setActivityMonitorWindow,
@@ -185,10 +88,7 @@ import {
   setCurrentEmployeeId,
 } from './screenshotService.js';
 import { startDailyScheduler, stopDailyScheduler, triggerDailySummaryEmails } from './dailyScheduler.js';
-import { startTimesheetEnforcer, stopTimesheetEnforcer, checkTimesheetSubmitted, checkLeaveStatus, getPreviousWorkingDate, setTimesheetDbUrlGetter, getComplianceDetails, verifyManualLockForEmployee, reconnectTimesheetSupabase } from './timesheetEnforcer.js';
-
-// Export getTimesheetDbUrl for use in other modules
-export { getTimesheetDbUrl };
+import { startTimesheetEnforcer, stopTimesheetEnforcer, checkTimesheetSubmitted, checkLeaveStatus, getPreviousWorkingDate, setComplianceApiClient, getComplianceDetails, verifyManualLockForEmployee, reconnectTimesheetSupabase } from './timesheetEnforcer.js';
 
 let mainWindow: BrowserWindow | null = null;
 let timesheetWindow: BrowserWindow | null = null;
@@ -321,6 +221,55 @@ async function callMacAgentControl(body: Record<string, unknown>, token?: string
   const result = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(result.error || `Mac Agent Control failed (${response.status})`);
   return result;
+}
+
+type ComplianceFunctionName = 'timesheet-verify' | 'lms-verify';
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+async function callComplianceFunction(
+  functionName: ComplianceFunctionName,
+  body: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const credentials = loadMacAgentControlCredentials();
+  const anonKey = process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY;
+  if (!credentials) throw new Error('This Mac is not registered for verification requests.');
+  if (!anonKey) throw new Error('Supabase public API configuration is missing.');
+
+  const activeEndpoint = getActiveSupabaseUrl();
+  const endpoint = activeEndpoint.startsWith('https://') ? activeEndpoint : EXTERNAL_SUPABASE_URL;
+  if (!endpoint.startsWith('https://')) {
+    throw new Error('A trusted HTTPS verification endpoint is required.');
+  }
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`${endpoint.replace(/\/$/, '')}/functions/v1/${functionName}`, {
+      method: 'POST',
+      headers: {
+        apikey: anonKey,
+        Authorization: `Bearer ${credentials.token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+      cache: 'no-store',
+    });
+
+    const result: unknown = await response.json().catch(() => ({}));
+    const responseBody = isJsonObject(result) ? result : {};
+    if (!response.ok) {
+      const message = typeof responseBody.error === 'string' ? responseBody.error : 'Compliance verification request failed.';
+      throw new Error(message);
+    }
+    if (!isJsonObject(result)) throw new Error('The compliance verification response is invalid.');
+    return result;
+  } finally {
+    clearTimeout(timeout);
+  }
 }
 
 async function pollMacAgentControl() {
@@ -859,12 +808,11 @@ app.on('ready', async () => {
 
   console.log('[App] Ready event fired');
   process.env.SUPABASE_RUNTIME_URL = await selectSupabaseEndpoint();
+  setComplianceApiClient(callComplianceFunction);
   setupAutoReconnect(reconnectTimesheetSupabase);
   console.log(`[App] isDev: ${isDev}, isPackaged: ${app.isPackaged}`);
   console.log(`[App] App path: ${app.getAppPath()}`);
 
-  // Initialize timesheet enforcer with URL getter
-  setTimesheetDbUrlGetter(getTimesheetDbUrl);
   startMacAgentControlPolling();
   registerWindowsStartup();
   await startAgentIfAllowed();
@@ -1211,53 +1159,16 @@ ipcMain.handle('stop-timesheet-poller', async () => {
   }
 });
 
-ipcMain.handle('check-timesheets-submitted-batch', async (_, employeeCodes: string[], dateStr: string) => {
-  const timesheetDbUrl = getTimesheetDbUrl();
-  if (!timesheetDbUrl) {
-    console.error('[TimesheetIPC] check-timesheets-submitted-batch: TIMESHEET_DB_URL not configured');
-    return { results: {} };
-  }
-
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false },
-  });
-
+ipcMain.handle('check-timesheets-submitted-batch', async (event, employeeCodes: string[], dateStr: string) => {
+  if (event.sender !== mainWindow?.webContents) return { results: {} };
   try {
-    await client.connect();
-    const query = `
-      SELECT e.employee_code,
-             CASE WHEN COALESCE(te.count, 0) > 0 OR COALESCE(ds.count, 0) > 0 THEN true ELSE false END AS submitted
-      FROM employees e
-      LEFT JOIN (
-        SELECT employee_id, COUNT(*) AS count
-        FROM time_entries
-        WHERE date = $1 AND status NOT IN ('draft','rejected')
-        GROUP BY employee_id
-      ) te ON te.employee_id = e.id
-      LEFT JOIN (
-        SELECT employee_id, COUNT(*) AS count
-        FROM daily_submissions
-        WHERE date = $1
-        GROUP BY employee_id
-      ) ds ON ds.employee_id = e.id
-      WHERE e.employee_code = ANY($2)
-    `;
-
-    const res = await client.query(query, [dateStr, employeeCodes]);
-    const results = res.rows.reduce<Record<string, boolean>>((acc, row: any) => {
-      if (row.employee_code) {
-        acc[row.employee_code] = row.submitted;
-      }
-      return acc;
-    }, {});
-
-    await client.end();
-    return { results };
-  } catch (error) {
-    console.error('[TimesheetIPC] check-timesheets-submitted-batch failed:', error);
-    try { await client.end(); } catch { }
+    return await callComplianceFunction('timesheet-verify', {
+      operation: 'batch-status',
+      employee_codes: employeeCodes,
+      date: dateStr,
+    });
+  } catch {
+    console.error('[TimesheetIPC] Secure Timesheet batch check failed.');
     return { results: {} };
   }
 });
@@ -1518,236 +1429,57 @@ ipcMain.handle('clear-session-cache', async () => {
   try { clearSessionCache(); return true; } catch { return false; }
 });
 
-// Debug environment configuration
-ipcMain.handle('debug-env', async () => {
-  const timesheetDbUrl = process.env.TIMESHEET_DB_URL;
-  console.log('\n=== IPC: debug-env called ===');
-  console.log('process.cwd():', process.cwd());
-  console.log('__dirname:', __dirname);
-  console.log('process.execPath:', process.execPath);
-  console.log('app.getPath("userData"):', app.getPath('userData'));
-  console.log('process.resourcesPath:', (process as any).resourcesPath);
-  console.log('TIMESHEET_DB_URL:', timesheetDbUrl ? '(SET, length: ' + timesheetDbUrl.length + ')' : '(UNDEFINED)');
-  console.log('isDev:', isDev);
-  console.log('app.isPackaged:', app.isPackaged);
-  console.log('===\n');
+ipcMain.handle('debug-env', async () => ({
+  hasComplianceApi: EXTERNAL_SUPABASE_URL.startsWith('https://')
+    && !!(process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY),
+  isDev,
+  isPackaged: app.isPackaged,
+}));
 
-  return {
-    cwd: process.cwd(),
-    dirname: __dirname,
-    execPath: process.execPath,
-    userDataPath: app.getPath('userData'),
-    resourcesPath: (process as any).resourcesPath,
-    hasTimesheetUrl: !!timesheetDbUrl,
-    isDev,
-    isPackaged: app.isPackaged,
-  };
-});
-
-// Check external timesheet DB for plan submission
-ipcMain.handle('check-timesheet-db', async (_, employeeCode) => {
-  const timesheetDbUrl = getTimesheetDbUrl();
-
-  console.log('\n[TimesheetDB] Checking plan submission status.');
-  console.log('[TimesheetDB] URL configured:', !!timesheetDbUrl);
-  console.log('[TimesheetDB] process.env.TIMESHEET_DB_URL:', process.env.TIMESHEET_DB_URL ? 'YES (length: ' + process.env.TIMESHEET_DB_URL.length + ')' : 'NO');
-  console.log('[TimesheetDB] getTimesheetDbUrl() result:', timesheetDbUrl ? 'YES (length: ' + timesheetDbUrl.length + ')' : 'NO');
-
-  if (!timesheetDbUrl) {
-    console.error('[TimesheetDB] ✗ TIMESHEET_DB_URL is not configured');
-    return false;
-  }
-
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false }
-  });
-
+ipcMain.handle('check-timesheet-db', async (event, employeeCode: string) => {
+  if (event.sender !== mainWindow?.webContents) return false;
   try {
-    await client.connect();
-    console.log('[TimesheetDB] ✓ Connected to database');
-
-    // Try multiple possible employee code column names
-    const empCols = ['employee_code', 'emp_code', 'empid'];
-    let employeeId: string | null = null;
-
-    for (const col of empCols) {
-      try {
-        const res = await client.query(`SELECT id FROM employees WHERE ${col} = $1 LIMIT 1`, [employeeCode]);
-        if (res.rows.length > 0) {
-          employeeId = res.rows[0].id;
-          console.log(`[TimesheetDB] ✓ Found employee by "${col}"`);
-          break;
-        }
-      } catch (e) {
-        // Try next column
-      }
-    }
-
-    if (!employeeId) {
-      console.warn('[TimesheetDB] ✗ Employee not found');
-      await client.end();
-      return false;
-    }
-
-    const today = new Date().toISOString().slice(0, 10);
-    console.log(`[TimesheetDB] Checking for submitted plans on ${today}`);
-
-    // Check daily_plans
-    try {
-      const planRes = await client.query(`SELECT id FROM daily_plans WHERE employee_id = $1 AND "date" = $2`, [employeeId, today]);
-      if (planRes.rows.length > 0) {
-        console.log('[TimesheetDB] ✓ daily_plans found:', planRes.rows.length);
-        await client.end();
-        return true;
-      }
-    } catch (e) {
-      console.warn('[TimesheetDB] daily_plans query failed:', (e as any).message);
-    }
-
-    // Check daily_submissions
-    try {
-      const subRes = await client.query(`SELECT id FROM daily_submissions WHERE employee_id = $1 AND "date" = $2`, [employeeId, today]);
-      if (subRes.rows.length > 0) {
-        console.log('[TimesheetDB] ✓ daily_submissions found:', subRes.rows.length);
-        await client.end();
-        return true;
-      }
-    } catch (e) {
-      console.warn('[TimesheetDB] daily_submissions query failed:', (e as any).message);
-    }
-
-    // Check time_entries
-    try {
-      const teRes = await client.query(`SELECT id FROM time_entries WHERE employee_id = $1 AND "date"::text = $2 AND status NOT IN ('draft','rejected')`, [employeeId, today]);
-      if (teRes.rows.length > 0) {
-        console.log('[TimesheetDB] ✓ time_entries found:', teRes.rows.length);
-        await client.end();
-        return true;
-      }
-    } catch (e) {
-      console.warn('[TimesheetDB] time_entries query failed:', (e as any).message);
-    }
-
-    console.log('[TimesheetDB] No submitted plans found');
-    await client.end();
-    return false;
-  } catch (error) {
-    console.error('[TimesheetDB] Could not complete the plan submission check.');
-    try { await client.end(); } catch (e) { }
-    return false;
-  }
-});
-
-// Debug version with detailed diagnostics
-ipcMain.handle('check-timesheet-db-debug', async (_, employeeCode) => {
-  const timesheetDbUrl = getTimesheetDbUrl();
-  const result: any = {
-    ok: false,
-    timesheetDbUrl: !!timesheetDbUrl,
-    details: {},
-    errors: [],
-    configStatus: {
-      urlLoaded: !!timesheetDbUrl,
-      connectionAttempted: false,
-      connectionSuccess: false
-    }
-  };
-
-  console.log('[TimesheetDB DEBUG] Starting timesheet database diagnosis.');
-
-  if (!timesheetDbUrl) {
-    console.error('[TimesheetDB DEBUG] ✗ TIMESHEET_DB_URL is not configured');
-    result.errors.push('CONFIGURATION_ERROR: TIMESHEET_DB_URL not configured');
-    return result;
-  }
-
-  console.log('[TimesheetDB DEBUG] ✓ TIMESHEET_DB_URL is configured');
-
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false }
-  });
-
-  try {
-    result.configStatus.connectionAttempted = true;
-    await client.connect();
-    result.configStatus.connectionSuccess = true;
-    console.log('[TimesheetDB DEBUG] ✓ Database connection successful');
-
-    const empCols = ['employee_code', 'emp_code', 'empid'];
-    let employeeId: string | null = null;
-    let foundCol: string | null = null;
-
-    for (const col of empCols) {
-      try {
-        const res = await client.query(`SELECT id FROM employees WHERE ${col} = $1 LIMIT 1`, [employeeCode]);
-        if (res.rows.length > 0) {
-          employeeId = res.rows[0].id;
-          foundCol = col;
-          console.log(`[TimesheetDB DEBUG] Employee lookup succeeded using ${col}.`);
-          break;
-        }
-      } catch (e) {
-        result.errors.push(`lookup by ${col} failed`);
-      }
-    }
-
-    result.details.foundColumn = foundCol;
-    result.details.employeeId = employeeId ? true : null;
-
-    const today = new Date().toISOString().slice(0, 10);
-    result.details.date = today;
-
-    if (!employeeId) {
-      console.warn('[TimesheetDB DEBUG] ✗ Employee not found');
-      await client.end();
-      return result;
-    }
-
-    console.log('[TimesheetDB DEBUG] Checking submission tables for date:', today);
-
-    try {
-      const planRes = await client.query(`SELECT id FROM daily_plans WHERE employee_id = $1 AND "date" = $2`, [employeeId, today]);
-      result.details.daily_plans = planRes.rows.length;
-      console.log('[TimesheetDB DEBUG] daily_plans found:', planRes.rows.length);
-    } catch (e) {
-      result.errors.push('daily_plans check failed');
-    }
-
-    try {
-      const subRes = await client.query(`SELECT id FROM daily_submissions WHERE employee_id = $1 AND "date" = $2`, [employeeId, today]);
-      result.details.daily_submissions = subRes.rows.length;
-      console.log('[TimesheetDB DEBUG] daily_submissions found:', subRes.rows.length);
-    } catch (e) {
-      result.errors.push('daily_submissions check failed');
-    }
-
-    try {
-      const teRes = await client.query(`SELECT id FROM time_entries WHERE employee_id = $1 AND "date"::text = $2 AND status NOT IN ('draft','rejected')`, [employeeId, today]);
-      result.details.time_entries = teRes.rows.length;
-      console.log('[TimesheetDB DEBUG] time_entries found:', teRes.rows.length);
-    } catch (e) {
-      result.errors.push('time_entries check failed');
-    }
-
-    result.ok = (result.details.daily_plans || result.details.daily_submissions || result.details.time_entries) > 0;
-    console.log('[TimesheetDB DEBUG] Final result:', {
-      submitted: result.ok,
-      daily_plans: result.details.daily_plans,
-      daily_submissions: result.details.daily_submissions,
-      time_entries: result.details.time_entries
+    const result = await callComplianceFunction('timesheet-verify', {
+      operation: 'verify-daily-plan',
+      employee_code: employeeCode,
     });
+    return result?.submitted === true;
+  } catch {
+    console.error('[TimesheetIPC] Secure daily-plan verification failed.');
+    return false;
+  }
+});
 
-    await client.end();
-    return result;
-  } catch (error) {
-    result.errors.push('fatal database check failure');
-    console.error('[TimesheetDB DEBUG] Database diagnosis failed.');
-    try { await client.end(); } catch (e) { }
-    return result;
+ipcMain.handle('check-timesheet-db-debug', async (event, employeeCode: string) => {
+  const unavailable = {
+    ok: false,
+    apiConfigured: EXTERNAL_SUPABASE_URL.startsWith('https://')
+      && !!(process.env.VITE_SUPABASE_ANON_KEY || process.env.SUPABASE_ANON_KEY),
+    apiAvailable: false,
+    employeeFound: false,
+    details: {},
+    errors: ['Verification service is unavailable.'],
+  };
+  if (event.sender !== mainWindow?.webContents) return unavailable;
+
+  try {
+    const result = await callComplianceFunction('timesheet-verify', {
+      operation: 'verify-daily-plan',
+      employee_code: employeeCode,
+    });
+    return {
+      ok: result?.submitted === true,
+      apiConfigured: result?.configured === true,
+      apiAvailable: true,
+      employeeFound: result?.employeeFound === true,
+      details: result?.details || {},
+      errors: Array.isArray(result?.errors) ? result.errors : [],
+      date: result?.date,
+      foundColumn: result?.foundColumn || null,
+    };
+  } catch {
+    console.error('[TimesheetIPC] Secure daily-plan diagnostics failed.');
+    return unavailable;
   }
 });
 

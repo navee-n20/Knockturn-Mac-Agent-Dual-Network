@@ -1,2 +1,8 @@
 [functions.mac-agent-control]
 verify_jwt = false
+
+[functions.timesheet-verify]
+verify_jwt = false
+
+[functions.lms-verify]
+verify_jwt = false

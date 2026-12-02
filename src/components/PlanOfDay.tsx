@@ -87,7 +87,7 @@ export default function PlanOfDay({
     try {
       if (typeof window !== 'undefined' && (window as any).electronAPI?.debugEnv) {
         const envDebug = await (window as any).electronAPI.debugEnv();
-        console.log('[PlanOfDay] Timesheet database configuration available:', !!envDebug?.hasTimesheetUrl);
+        console.log('[PlanOfDay] Compliance API configured:', !!envDebug?.hasComplianceApi);
       }
     } catch (err) {
       console.error('[PlanOfDay] Failed to get debug environment info:', err);
@@ -142,36 +142,38 @@ export default function PlanOfDay({
         // Get fresh environment debug right before checking timesheet DB
         if (typeof window !== 'undefined' && (window as any).electronAPI?.debugEnv) {
           const envDebugBefore = await (window as any).electronAPI.debugEnv();
-          console.log('[PlanOfDay] Environment configuration available:', !!envDebugBefore?.hasTimesheetUrl);
+          console.log('[PlanOfDay] Compliance API configured:', !!envDebugBefore?.hasComplianceApi);
         }
         
         if (typeof window !== 'undefined' && (window as any).electronAPI?.checkTimesheetDbDebug) {
           const dbg = await (window as any).electronAPI.checkTimesheetDbDebug(employee.employee_code);
           console.log('[PlanOfDay] Timesheet database check completed:', {
-            configured: !!dbg.timesheetDbUrl,
-            connected: !!dbg.configStatus?.connectionSuccess,
-            employeeFound: !!dbg.details?.employeeId,
+            configured: !!dbg.apiConfigured,
+            connected: !!dbg.apiAvailable,
+            employeeFound: !!dbg.employeeFound,
             ok: !!dbg.ok,
           });
 
-          // Check for configuration errors first
-          if (!dbg.timesheetDbUrl) {
-            console.error('[PlanOfDay] TIMESHEET_DB_URL is not configured.');
-            setSummaryError('⚙️ Configuration Error: TIMESHEET_DB_URL is not configured in the application. Please contact your administrator.');
+          if (!dbg.apiConfigured) {
+            setSummaryError('⚙️ Verification service is not configured. Please contact your administrator.');
             setLoading(false);
             return;
           }
 
-          // Check for database connection errors
-          if (!dbg.configStatus?.connectionSuccess && dbg.configStatus?.connectionAttempted) {
-            setSummaryError('🔌 Database Error: Could not connect to the timesheet database. Please check your internet connection and try again.');
+          if (!dbg.apiAvailable) {
+            setSummaryError('🔌 Could not reach the verification service. Check your network connection and try again.');
             setLoading(false);
             return;
           }
 
-          // Check for employee lookup errors
-          if (!dbg.details?.employeeId) {
+          if (!dbg.employeeFound) {
             setSummaryError('👤 Employee Not Found: Your employee code was not found in the timesheet system. Please contact your administrator.');
+            setLoading(false);
+            return;
+          }
+
+          if (Array.isArray(dbg.errors) && dbg.errors.length > 0) {
+            setSummaryError('❌ Unable to verify the Timesheet right now. Please try again or contact your administrator.');
             setLoading(false);
             return;
           }

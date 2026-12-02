@@ -1,0 +1,54 @@
+{
+  "version": "5",
+  "redirects": {
+    "https://esm.sh/@supabase/supabase-js@2": "https://esm.sh/@supabase/supabase-js@2.120.0"
+  },
+  "remote": {
+    "https://esm.sh/@supabase/supabase-js@2.120.0": "484d542d0bfa5fdc7cd2051ba452646d88c9d420128faf83d6a19f78d53c5e24"
+  },
+  "workspace": {
+    "packageJson": {
+      "dependencies": [
+        "npm:@eslint/js@^9.9.1",
+        "npm:@supabase/supabase-js@^2.57.4",
+        "npm:@types/auto-launch@^5.0.5",
+        "npm:@types/electron@^1.6.10",
+        "npm:@types/node-cron@^3.0.11",
+        "npm:@types/node@20",
+        "npm:@types/pg@^8.20.0",
+        "npm:@types/react-datepicker@^6.2.0",
+        "npm:@types/react-dom@^18.3.0",
+        "npm:@types/react@^18.3.5",
+        "npm:@types/screenshot-desktop@^1.15.0",
+        "npm:@vitejs/plugin-react@^4.3.1",
+        "npm:active-win@9",
+        "npm:auto-launch@5",
+        "npm:autoprefixer@^10.4.18",
+        "npm:date-fns@^4.3.0",
+        "npm:dotenv@^17.4.2",
+        "npm:electron-builder@^24.9.1",
+        "npm:electron-is-dev@2",
+        "npm:electron@28",
+        "npm:eslint-plugin-react-hooks@^5.1.0-rc.0",
+        "npm:eslint-plugin-react-refresh@~0.4.11",
+        "npm:eslint@^9.9.1",
+        "npm:globals@^15.9.0",
+        "npm:lucide-react@0.344",
+        "npm:node-cron@^3.0.3",
+        "npm:nodemailer@^6.9.7",
+        "npm:pg@^8.21.0",
+        "npm:postcss@^8.4.35",
+        "npm:react-datepicker@^9.1.0",
+        "npm:react-dom@^18.3.1",
+        "npm:react@^18.3.1",
+        "npm:recharts@^2.10.0",
+        "npm:screenshot-desktop@^1.15.4",
+        "npm:systeminformation@^5.31.6",
+        "npm:tailwindcss@^3.4.1",
+        "npm:typescript-eslint@^8.3.0",
+        "npm:typescript@^5.5.3",
+        "npm:vite@^5.4.2"
+      ]
+    }
+  }
+}

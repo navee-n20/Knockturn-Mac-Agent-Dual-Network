@@ -1,5 +1,4 @@
 import { BrowserWindow, Notification } from 'electron';
-import pg from 'pg';
 import { resetSupabaseClient, supabase } from '../src/lib/supabase.js';
 
 let enforcerInterval: NodeJS.Timeout | null = null;
@@ -16,23 +15,45 @@ let appSettings: Record<string, string> = {
   enable_lock_screen_enforcement: 'true'
 };
 
-// Will be set by main.ts
-let getTimesheetDbUrlImpl: (() => string | undefined) | null = null;
+export type ComplianceFunctionName = 'timesheet-verify' | 'lms-verify';
+type ComplianceApiClient = (
+  functionName: ComplianceFunctionName,
+  body: Record<string, unknown>,
+) => Promise<Record<string, unknown>>;
 
-export function setTimesheetDbUrlGetter(getter: () => string | undefined) {
-  getTimesheetDbUrlImpl = getter;
+let complianceApiClient: ComplianceApiClient | null = null;
+
+export function setComplianceApiClient(client: ComplianceApiClient) {
+  complianceApiClient = client;
 }
 
-function getTimesheetDbUrl(): string | undefined {
-  if (getTimesheetDbUrlImpl) {
-    return getTimesheetDbUrlImpl();
+function requestCompliance(
+  functionName: ComplianceFunctionName,
+  body: Record<string, unknown>,
+) {
+  if (!complianceApiClient) {
+    throw new Error('The compliance verification service is not initialized.');
   }
-  // Fallback to environment variable
-  const url = process.env.TIMESHEET_DB_URL;
-  if (!url) {
-    console.warn('[TimesheetEnforcer] TIMESHEET_DB_URL not configured');
-  }
-  return url || undefined;
+  return complianceApiClient(functionName, body);
+}
+
+type LeaveVerificationResult = {
+  isOnLeave: boolean;
+  verificationAvailable: boolean;
+  reason: string | null;
+  leaveType: string | null;
+  startDate: string | null;
+  endDate: string | null;
+};
+
+function isLeaveVerificationResult(result: Record<string, unknown>): result is Record<string, unknown> & LeaveVerificationResult {
+  const isNullableString = (value: unknown) => value === null || typeof value === 'string';
+  return typeof result.isOnLeave === 'boolean'
+    && typeof result.verificationAvailable === 'boolean'
+    && isNullableString(result.reason)
+    && isNullableString(result.leaveType)
+    && isNullableString(result.startDate)
+    && isNullableString(result.endDate);
 }
 
 export async function fetchAppSettings() {
@@ -125,138 +146,35 @@ export async function checkLeaveStatus(empCode: string, dateStr: string): Promis
   startDate: string | null;
   endDate: string | null;
 }> {
-  const lmsUrl = process.env.LMS_DATABASE_URL;
-  if (!lmsUrl) {
-    console.warn('[TimesheetEnforcer] LMS_DATABASE_URL is not configured; leave checks are unavailable.');
-    return { isOnLeave: false, verificationAvailable: false, reason: null, leaveType: null, startDate: null, endDate: null };
-  }
-
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: lmsUrl,
-    ssl: { rejectUnauthorized: false },
-  });
-
   try {
-    await client.connect();
-    
-    // Check leaves (Approved Leave, Earned Leave, Casual Leave, Sick Leave, OD, etc.)
-    const leavesRes = await client.query(
-      `SELECT leave_type, start_date, end_date 
-       FROM leaves 
-       WHERE user_id = $1 
-         AND start_date <= $2 
-         AND end_date >= $2 
-         AND status = 'Approved'
-       ORDER BY CASE 
-         WHEN leave_type ILIKE '%Approved Leave%' THEN 1
-         WHEN leave_type ILIKE '%Earned Leave%' OR leave_type ILIKE '%EL%' THEN 2
-         WHEN leave_type ILIKE '%Casual Leave%' OR leave_type ILIKE '%CL%' THEN 3
-         WHEN leave_type ILIKE '%Sick Leave%' OR leave_type ILIKE '%SL%' THEN 4
-         WHEN leave_type ILIKE '%OD%' OR leave_type ILIKE '%On Duty%' THEN 5
-         ELSE 6 
-       END ASC LIMIT 1`,
-      [empCode, dateStr]
-    );
-
-    if (leavesRes.rows.length > 0) {
-      const row = leavesRes.rows[0];
-      return { 
-        isOnLeave: true, 
-        verificationAvailable: true,
-        reason: `Approved Leave (${row.leave_type})`,
-        leaveType: row.leave_type,
-        startDate: row.start_date ? row.start_date.toISOString().split('T')[0] : dateStr,
-        endDate: row.end_date ? row.end_date.toISOString().split('T')[0] : dateStr
-      };
+    const result = await requestCompliance('lms-verify', {
+      date: dateStr,
+      employee_code: empCode,
+    });
+    if (!isLeaveVerificationResult(result)) {
+      throw new Error('The LMS verification response is invalid.');
     }
-
-    // Check permissions
-    const permRes = await client.query(
-      `SELECT permission_type, permission_date FROM permissions WHERE user_id = $1 AND permission_date = $2 AND status = 'Approved' LIMIT 1`,
-      [empCode, dateStr]
-    );
-
-    if (permRes.rows.length > 0) {
-      const row = permRes.rows[0];
-      return { 
-        isOnLeave: true, 
-        verificationAvailable: true,
-        reason: `Approved Permission (${row.permission_type})`,
-        leaveType: 'Permission',
-        startDate: row.permission_date ? row.permission_date.toISOString().split('T')[0] : dateStr,
-        endDate: row.permission_date ? row.permission_date.toISOString().split('T')[0] : dateStr
-      };
-    }
-
-    return { isOnLeave: false, verificationAvailable: true, reason: null, leaveType: null, startDate: null, endDate: null };
-  } catch (err) {
-    console.error('[TimesheetEnforcer] LMS leave verification failed.');
+    return result;
+  } catch {
+    console.error('[TimesheetEnforcer] LMS leave or permission verification failed.');
     return { isOnLeave: false, verificationAvailable: false, reason: null, leaveType: null, startDate: null, endDate: null };
-  } finally {
-    try { await client.end(); } catch {}
   }
 }
 
 export async function checkTimesheetSubmitted(empCode: string, dateStr: string): Promise<boolean> {
-  const timesheetDbUrl = getTimesheetDbUrl();
-  if (!timesheetDbUrl) {
-    console.error('[TimesheetEnforcer] ✗ TIMESHEET_DB_URL is not configured');
-    return true; // Assume submitted to avoid false locks
-  }
-  
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false },
-  });
-
   try {
-    await client.connect();
-    console.log('[TimesheetEnforcer] ✓ Connected for employee:', empCode);
-    
-    // Get employee UUID, try multiple columns
-    let empId: string | null = null;
-    const columns = ['employee_code', 'emp_code', 'empid'];
-    
-    for (const col of columns) {
-      try {
-        const empRes = await client.query(`SELECT id FROM employees WHERE ${col} = $1`, [empCode]);
-        if (empRes.rows.length > 0) {
-          empId = empRes.rows[0].id;
-          console.log(`[TimesheetEnforcer] ✓ Found employee by "${col}"`);
-          break;
-        }
-      } catch (e) {
-        // Try next column
-      }
+    const result = await requestCompliance('timesheet-verify', {
+      operation: 'check-submitted',
+      employee_code: empCode,
+      date: dateStr,
+    });
+    if (typeof result?.submitted !== 'boolean') {
+      throw new Error('The Timesheet verification response is invalid.');
     }
-    
-    if (!empId) {
-      console.log('[TimesheetEnforcer] Employee not found - not in timesheet system');
-      await client.end();
-      return true; // Employee not in timesheet system, don't lock
-    }
-
-    // Check time_entries statuses
-    const entriesRes = await client.query(
-      "SELECT status FROM time_entries WHERE employee_id = $1 AND date = $2 AND status NOT IN ('draft', 'rejected')",
-      [empId, dateStr]
-    );
-
-    const dailySubRes = await client.query(
-      "SELECT id FROM daily_submissions WHERE employee_id = $1 AND date = $2",
-      [empId, dateStr]
-    );
-
-    const submitted = entriesRes.rows.length > 0 || dailySubRes.rows.length > 0;
-    console.log('[TimesheetEnforcer]', submitted ? '✓ Timesheet submitted' : '✗ Timesheet NOT submitted');
-    return submitted;
-  } catch (err) {
-    console.error('[TimesheetEnforcer] Error verifying timesheet:', err);
+    return result.submitted;
+  } catch {
+    console.error('[TimesheetEnforcer] Secure Timesheet verification failed.');
     return true; // assume submitted on error to avoid false positives
-  } finally {
-    await client.end();
   }
 }
 

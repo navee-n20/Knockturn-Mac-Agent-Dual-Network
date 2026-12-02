@@ -1,0 +1,79 @@
+name: Deploy Timesheet and LMS verification functions
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Install Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
+      - name: Test and type-check Edge Functions
+        run: |
+          deno test supabase/functions/tests
+          deno check supabase/functions/timesheet-verify/index.ts supabase/functions/lms-verify/index.ts
+
+      - name: Install Supabase CLI
+        uses: supabase/setup-cli@v1
+        with:
+          version: latest
+
+      - name: Validate deployment configuration
+        env:
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          APPLICATION_SUPABASE_URL: ${{ secrets.APPLICATION_SUPABASE_URL }}
+          TIMESHEET_DB_URL: ${{ secrets.TIMESHEET_DB_URL }}
+          LMS_DATABASE_URL: ${{ secrets.LMS_DATABASE_URL }}
+        run: |
+          for name in SUPABASE_PROJECT_REF APPLICATION_SUPABASE_URL TIMESHEET_DB_URL LMS_DATABASE_URL; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required deployment secret: $name"
+              exit 1
+            fi
+          done
+          case "$APPLICATION_SUPABASE_URL" in https://*) ;; *) echo "Application Supabase URL must use HTTPS."; exit 1 ;; esac
+          case "$TIMESHEET_DB_URL" in https://*) ;; *) echo "Timesheet Supabase URL must use HTTPS."; exit 1 ;; esac
+          case "$LMS_DATABASE_URL" in https://*) ;; *) echo "LMS Supabase URL must use HTTPS."; exit 1 ;; esac
+
+      - name: Configure hosted function secrets and deploy
+        shell: bash
+        env:
+          SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+          SUPABASE_PROJECT_REF: ${{ secrets.SUPABASE_PROJECT_REF }}
+          APPLICATION_SUPABASE_URL: ${{ secrets.APPLICATION_SUPABASE_URL }}
+          APPLICATION_SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.APPLICATION_SUPABASE_SERVICE_ROLE_KEY }}
+          TIMESHEET_DB_URL: ${{ secrets.TIMESHEET_DB_URL }}
+          TIMESHEET_SERVICE_ROLE_KEY: ${{ secrets.TIMESHEET_SERVICE_ROLE_KEY }}
+          LMS_DATABASE_URL: ${{ secrets.LMS_DATABASE_URL }}
+          LMS_SERVICE_ROLE_KEY: ${{ secrets.LMS_SERVICE_ROLE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SUPABASE_ACCESS_TOKEN APPLICATION_SUPABASE_SERVICE_ROLE_KEY TIMESHEET_SERVICE_ROLE_KEY LMS_SERVICE_ROLE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "Missing required deployment secret: $name"
+              exit 1
+            fi
+          done
+          umask 077
+          secret_file="$RUNNER_TEMP/compliance-function-secrets.env"
+          trap 'rm -f "$secret_file"' EXIT
+          printf 'APPLICATION_SUPABASE_URL=%s\n' "$APPLICATION_SUPABASE_URL" > "$secret_file"
+          printf 'APPLICATION_SUPABASE_SERVICE_ROLE_KEY=%s\n' "$APPLICATION_SUPABASE_SERVICE_ROLE_KEY" >> "$secret_file"
+          printf 'TIMESHEET_DB_URL=%s\n' "$TIMESHEET_DB_URL" >> "$secret_file"
+          printf 'TIMESHEET_SERVICE_ROLE_KEY=%s\n' "$TIMESHEET_SERVICE_ROLE_KEY" >> "$secret_file"
+          printf 'LMS_DATABASE_URL=%s\n' "$LMS_DATABASE_URL" >> "$secret_file"
+          printf 'LMS_SERVICE_ROLE_KEY=%s\n' "$LMS_SERVICE_ROLE_KEY" >> "$secret_file"
+          supabase link --project-ref "$SUPABASE_PROJECT_REF"
+          supabase secrets set --env-file "$secret_file" --project-ref "$SUPABASE_PROJECT_REF"
+          supabase functions deploy timesheet-verify --project-ref "$SUPABASE_PROJECT_REF"
+          supabase functions deploy lms-verify --project-ref "$SUPABASE_PROJECT_REF"
