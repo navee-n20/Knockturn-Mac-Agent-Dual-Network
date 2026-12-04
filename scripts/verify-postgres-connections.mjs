@@ -20,12 +20,67 @@ function isTlsFailure(error) {
     ].includes(code);
 }
 
+function getUrlFormatStatus(connectionString) {
+  try {
+    const url = new URL(connectionString);
+    return ['postgres:', 'postgresql:'].includes(url.protocol) && Boolean(url.hostname)
+      ? 'valid'
+      : 'invalid';
+  } catch {
+    return 'invalid';
+  }
+}
+
+function isPostgresSqlState(error) {
+  return typeof error?.code === 'string' && /^[0-9A-Z]{5}$/.test(error.code);
+}
+
+function getFailureCategory(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  if (error?.message === 'Database connection URL is invalid.'
+    || error?.message === 'Database connection URL must use PostgreSQL.') {
+    return 'invalid_url_format';
+  }
+  if (error?.message === 'Insecure PostgreSQL TLS options are not allowed.') {
+    return 'insecure_tls_option_rejected';
+  }
+  if (isTlsFailure(error)) return 'tls_certificate_or_hostname';
+  if (code === 'ENOENT') return 'tls_material_unavailable';
+  if (['ENOTFOUND', 'EAI_AGAIN', 'EAI_FAIL'].includes(code)) return 'dns_resolution';
+  if (code === 'ECONNREFUSED') return 'connection_refused';
+  if (['ETIMEDOUT', 'ESOCKETTIMEDOUT'].includes(code)) return 'connection_timeout';
+  if (['EHOSTUNREACH', 'ENETUNREACH'].includes(code)) return 'network_unreachable';
+  if (['ECONNRESET', 'EPIPE'].includes(code)) return 'connection_reset';
+  if (isPostgresSqlState(error) && code.startsWith('28')) return 'postgres_authentication';
+  if (isPostgresSqlState(error)) return 'postgres_server_error';
+  return 'connection_error';
+}
+
+function getTlsStatus(error) {
+  if (isTlsFailure(error) || error?.message === 'Insecure PostgreSQL TLS options are not allowed.') {
+    return 'failed';
+  }
+  return isPostgresSqlState(error) ? 'successful' : 'not verified';
+}
+
 async function checkTimesheetOnly() {
   const connectionString = process.env.TIMESHEET_DB_URL;
   if (!connectionString) {
+    console.log('Basic PostgreSQL URL-format check: missing');
     console.log('Connection: failed');
     console.log('TLS: not verified');
     console.log('Expected tables: not verified');
+    console.log('Failure category: missing_configuration');
+    return false;
+  }
+
+  const urlFormat = getUrlFormatStatus(connectionString);
+  console.log(`Basic PostgreSQL URL-format check: ${urlFormat}`);
+  if (urlFormat !== 'valid') {
+    console.log('Connection: failed');
+    console.log('TLS: not verified');
+    console.log('Expected tables: not verified');
+    console.log('Failure category: invalid_url_format');
     return false;
   }
 
@@ -37,14 +92,9 @@ async function checkTimesheetOnly() {
     console.log('TLS: successful');
   } catch (error) {
     console.log('Connection: failed');
-    let tlsStatus = 'not verified';
-    if (isTlsFailure(error)) {
-      tlsStatus = 'failed';
-    } else if (typeof error?.code === 'string' && /^\d{5}$/.test(error.code)) {
-      tlsStatus = 'successful';
-    }
-    console.log(`TLS: ${tlsStatus}`);
+    console.log(`TLS: ${getTlsStatus(error)}`);
     console.log('Expected tables: not verified');
+    console.log(`Failure category: ${getFailureCategory(error)}`);
     if (client) {
       try { await client.end(); } catch {}
     }
@@ -71,6 +121,11 @@ async function checkTimesheetOnly() {
 
   const tables = missing ? 'missing' : unverified ? 'not verified' : 'present';
   console.log(`Expected tables: ${tables}`);
+  if (missing) {
+    console.log('Failure category: expected_table_missing');
+  } else if (unverified) {
+    console.log('Failure category: table_query_or_permission_error');
+  }
   return tables === 'present';
 }
 
