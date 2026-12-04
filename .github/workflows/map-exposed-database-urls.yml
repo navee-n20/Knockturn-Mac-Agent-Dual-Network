@@ -1,0 +1,28 @@
+name: Map exposed database URL groups
+
+on:
+  push:
+    branches:
+      - credential-mapping-audit
+    paths:
+      - .github/workflows/map-exposed-database-urls.yml
+      - scripts/map-exposed-database-urls.mjs
+
+permissions:
+  contents: read
+
+jobs:
+  map:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Check out isolated audit branch
+        uses: actions/checkout@v4
+
+      - name: Compare secret groups without revealing values
+        env:
+          TIMESHEET_DB_URL: ${{ secrets.TIMESHEET_DB_URL }}
+          LMS_DATABASE_URL: ${{ secrets.LMS_DATABASE_URL }}
+          STAGING_TIMESHEET_DB_URL: ${{ secrets.STAGING_TIMESHEET_DB_URL }}
+          STAGING_LMS_DATABASE_URL: ${{ secrets.STAGING_LMS_DATABASE_URL }}
+        run: node scripts/map-exposed-database-urls.mjs
