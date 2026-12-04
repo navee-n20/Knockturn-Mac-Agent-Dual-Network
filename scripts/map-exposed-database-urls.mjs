@@ -6,12 +6,12 @@ const groupSources = [
   { label: 'C', files: ['supabase/.temp/pooler-url'] },
 ];
 
-const secretNames = [
+const allowedSecretNames = new Set([
   'TIMESHEET_DB_URL',
   'LMS_DATABASE_URL',
   'STAGING_TIMESHEET_DB_URL',
   'STAGING_LMS_DATABASE_URL',
-];
+]);
 
 function extractUrl(text) {
   const match = text.match(/(?:postgres|postgresql):\/\/[^\s"'`<>]+/i);
@@ -19,20 +19,26 @@ function extractUrl(text) {
 }
 
 function parseIdentity(rawValue) {
-  const url = new URL(rawValue.trim());
-  if (!['postgres:', 'postgresql:'].includes(url.protocol)) {
-    throw new Error('Unsupported database URL');
+  let url;
+  try {
+    url = new URL(rawValue.trim());
+  } catch {
+    return null;
   }
 
+  const isPostgresUrl = ['postgres:', 'postgresql:'].includes(url.protocol);
+  const isSupabaseProjectUrl = url.protocol === 'https:' && url.hostname.endsWith('.supabase.co');
+  if (!isPostgresUrl && !isSupabaseProjectUrl) return null;
   const username = decodeURIComponent(url.username);
   const password = decodeURIComponent(url.password);
   const directProject = url.hostname.match(/^db\.([^.]+)\.supabase\.co$/i);
   const poolerProject = username.match(/^[^.]+\.([a-z0-9]+)$/i);
-  const project = directProject?.[1] ?? poolerProject?.[1] ?? url.hostname.toLowerCase();
+  const apiProject = url.hostname.match(/^([^.]+)\.supabase\.co$/i);
+  const project = directProject?.[1] ?? poolerProject?.[1] ?? apiProject?.[1] ?? url.hostname.toLowerCase();
   const role = username.split('.')[0];
 
   return {
-    project,
+    project: project.toLowerCase(),
     credential: `${project}\0${role}\0${password}`,
   };
 }
@@ -45,6 +51,7 @@ function loadGroups() {
   for (const definition of groupSources) {
     const identities = definition.files.map(file => {
       const identity = parseIdentity(extractUrl(fs.readFileSync(file, 'utf8')));
+      if (!identity) throw new Error('Group URL is invalid');
       return identity;
     });
 
@@ -69,6 +76,11 @@ function loadGroups() {
 }
 
 try {
+  const secretNames = process.argv.slice(2);
+  if (secretNames.length === 0 || secretNames.some(name => !allowedSecretNames.has(name))) {
+    throw new Error('Invalid secret-name selection');
+  }
+
   const { groupByProject, groupByCredential } = loadGroups();
 
   for (const secretName of secretNames) {
@@ -77,7 +89,7 @@ try {
 
     if (rawValue) {
       const identity = parseIdentity(rawValue);
-      const projectGroup = groupByProject.get(identity.project);
+      const projectGroup = identity ? groupByProject.get(identity.project) : undefined;
       if (projectGroup) {
         const credentialGroup = groupByCredential.get(identity.credential);
         result = credentialGroup

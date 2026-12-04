@@ -12,7 +12,7 @@ permissions:
   contents: read
 
 jobs:
-  map:
+  map-production:
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:
@@ -23,6 +23,18 @@ jobs:
         env:
           TIMESHEET_DB_URL: ${{ secrets.TIMESHEET_DB_URL }}
           LMS_DATABASE_URL: ${{ secrets.LMS_DATABASE_URL }}
+        run: node scripts/map-exposed-database-urls.mjs TIMESHEET_DB_URL LMS_DATABASE_URL
+
+  map-staging:
+    runs-on: ubuntu-latest
+    environment: staging
+    timeout-minutes: 2
+    steps:
+      - name: Check out isolated audit branch
+        uses: actions/checkout@v4
+
+      - name: Compare staging secret groups without revealing values
+        env:
           STAGING_TIMESHEET_DB_URL: ${{ secrets.STAGING_TIMESHEET_DB_URL }}
           STAGING_LMS_DATABASE_URL: ${{ secrets.STAGING_LMS_DATABASE_URL }}
-        run: node scripts/map-exposed-database-urls.mjs
+        run: node scripts/map-exposed-database-urls.mjs STAGING_TIMESHEET_DB_URL STAGING_LMS_DATABASE_URL
