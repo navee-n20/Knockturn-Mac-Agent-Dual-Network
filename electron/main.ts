@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'crypto';
 import { hostname } from 'os';
 import isDev from 'electron-is-dev';
 import dotenv from 'dotenv';
-import pg from 'pg';
+import { createTimesheetClient } from './postgresClient.js';
 
 // Define __dirname and __filename before any usage
 const __filename = fileURLToPath(import.meta.url);
@@ -1218,11 +1218,7 @@ ipcMain.handle('check-timesheets-submitted-batch', async (_, employeeCodes: stri
     return { results: {} };
   }
 
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false },
-  });
+  const client = createTimesheetClient(timesheetDbUrl);
 
   try {
     await client.connect();
@@ -1558,11 +1554,7 @@ ipcMain.handle('check-timesheet-db', async (_, employeeCode) => {
     return false;
   }
 
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false }
-  });
+  const client = createTimesheetClient(timesheetDbUrl);
 
   try {
     await client.connect();
@@ -1665,11 +1657,7 @@ ipcMain.handle('check-timesheet-db-debug', async (_, employeeCode) => {
 
   console.log('[TimesheetDB DEBUG] ✓ TIMESHEET_DB_URL is configured');
 
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false }
-  });
+  const client = createTimesheetClient(timesheetDbUrl);
 
   try {
     result.configStatus.connectionAttempted = true;
