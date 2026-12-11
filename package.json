@@ -82,7 +82,11 @@
     "extraResources": [
       {
         "from": ".env",
-        "to": ".env"
+      "to": ".env"
+      },
+      {
+        "from": "certs/prod-ca-2021.crt",
+        "to": "certs/prod-ca-2021.crt"
       }
     ],
     "asar": true,

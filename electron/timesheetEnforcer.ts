@@ -1,5 +1,6 @@
 import { BrowserWindow, Notification } from 'electron';
 import pg from 'pg';
+import { createTimesheetClient } from './postgresClient.js';
 import { resetSupabaseClient, supabase } from '../src/lib/supabase.js';
 
 let enforcerInterval: NodeJS.Timeout | null = null;
@@ -205,11 +206,7 @@ export async function checkTimesheetSubmitted(empCode: string, dateStr: string):
     return true; // Assume submitted to avoid false locks
   }
   
-  const { Client } = pg;
-  const client = new Client({
-    connectionString: timesheetDbUrl,
-    ssl: { rejectUnauthorized: false },
-  });
+  const client = createTimesheetClient(timesheetDbUrl);
 
   try {
     await client.connect();
