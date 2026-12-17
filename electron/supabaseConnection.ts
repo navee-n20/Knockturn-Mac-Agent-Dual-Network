@@ -1,4 +1,4 @@
-export const OFFICE_SUPABASE_URL = 'http://192.168.1.254:8000';
+export const OFFICE_SUPABASE_URL = 'http://192.168.1.28:8000';
 export const EXTERNAL_SUPABASE_URL = 'https://supabase.time88.in:8443';
 
 const PROBE_TIMEOUT_MS = 2500;
